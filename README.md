@@ -2,7 +2,7 @@
 
 An offline-first Android note-taking and checklist app built with Kotlin, Jetpack Compose, and Material 3.
 
-**[Download NoteIt 1.0.0 for Android](https://github.com/nmohith22/NoteIt/releases/download/v1.0.0/NoteIt-1.0.0.apk)**
+**[Download NoteIt 1.0.1 for Android](https://github.com/nmohith22/NoteIt/releases/download/v1.0.1/NoteIt-1.0.1.apk)**
 
 ## Why NoteIt
 
