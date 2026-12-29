@@ -1,0 +1,15 @@
+.gradle/
+.kotlin/
+.cxx/
+local.properties
+app/build/
+build/
+**/build/
+*.iml
+.idea/
+.DS_Store
+Thumbs.db
+.tmp/
+node_modules/
+*.keystore
+*.jks

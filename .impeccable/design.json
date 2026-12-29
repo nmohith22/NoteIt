@@ -1,0 +1,38 @@
+{
+  "name": "NoteIt",
+  "world": "Index Sculptures",
+  "mode": "operate",
+  "platform": "android",
+  "themes": {
+    "light": {
+      "background": "#F3F3EE",
+      "onBackground": "#101014",
+      "primary": "#2835F5",
+      "secondary": "#FF5A36",
+      "tertiary": "#0E9F6E",
+      "dockBg": "#121217",
+      "dockFg": "#F4F4F0",
+      "matchHighlightBg": "#2835F5",
+      "matchHighlightFg": "#FFFFFF"
+    },
+    "dark": {
+      "background": "#0D0D11",
+      "onBackground": "#F2F2EC",
+      "primary": "#9EA6FF",
+      "secondary": "#FF886B",
+      "tertiary": "#56DDA8",
+      "dockBg": "#F2F2EC",
+      "dockFg": "#101015",
+      "matchHighlightBg": "#9EA6FF",
+      "matchHighlightFg": "#0A0D3D"
+    }
+  },
+  "checkboxStyles": ["circle", "square", "diamond", "star", "heart", "animals"],
+  "radii": {
+    "cardLargeDp": 30,
+    "cardMidDp": 18,
+    "cardPinchDp": 6,
+    "dockDp": 30
+  },
+  "touchTargetMinDp": 48
+}

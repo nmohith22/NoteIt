@@ -1,0 +1,153 @@
+name: Test, Release APK & Update README
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: noteit-release
+  cancel-in-progress: false
+
+jobs:
+  unit-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Read app version
+        id: meta
+        run: |
+          version="$(sed -n 's/.*versionName = "\([0-9.]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Run JVM unit tests and build APK
+        run: bash gradlew testDebugUnitTest assembleDebug --no-daemon
+      - name: Stage newest APK in releases folder
+        run: |
+          mkdir -p releases
+          cp app/build/outputs/apk/debug/app-debug.apk "releases/NoteIt-${{ steps.meta.outputs.version }}.apk"
+      - name: Upload built APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: noteit-apk
+          path: releases/NoteIt-${{ steps.meta.outputs.version }}.apk
+
+  android-regression:
+    needs: unit-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: noteit-apk
+          path: releases
+      - name: Enable KVM acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run Android emulator regression tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -no-audio
+          disable-animations: false
+          script: python3 tests/android_regression.py --serial emulator-5554 --apk "releases/NoteIt-${{ needs.unit-and-build.outputs.version }}.apk"
+
+  playwright-checks:
+    needs: unit-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: noteit-apk
+          path: releases
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Playwright and Chromium
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Run Playwright release page and link checks
+        run: node tests/playwright_check.mjs
+
+  publish-release:
+    if: github.event_name != 'pull_request'
+    needs: [unit-and-build, android-regression, playwright-checks]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: noteit-apk
+          path: releases
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.unit-and-build.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          apk="releases/NoteIt-${VERSION}.apk"
+          tag="v${VERSION}"
+          notes_file="$(mktemp)"
+          printf -- '- Automated NoteIt %s build verified by JVM unit tests, Android emulator regressions, and Playwright checks.\n' "$VERSION" > "$notes_file"
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk" --clobber --repo "$REPO"
+          else
+            gh release create "$tag" "$apk" --title "NoteIt ${VERSION}" --notes-file "$notes_file" --target "$GITHUB_SHA" --repo "$REPO"
+          fi
+          rm -f "$notes_file"
+      - name: Update README download link and releases folder
+        env:
+          VERSION: ${{ needs.unit-and-build.outputs.version }}
+        run: |
+          python3 - "$VERSION" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          version = sys.argv[1]
+          readme = Path("README.md")
+          text = readme.read_text()
+          pattern = r"\*\*\[Download NoteIt \d+\.\d+\.\d+ for Android\]\(https://github\.com/nmohith22/NoteIt/releases/download/v\d+\.\d+\.\d+/NoteIt-\d+\.\d+\.\d+\.apk\)\*\*"
+          link = f"**[Download NoteIt {version} for Android](https://github.com/nmohith22/NoteIt/releases/download/v{version}/NoteIt-{version}.apk)**"
+          updated, count = re.subn(pattern, link, text, count=1)
+          if count != 1:
+              raise SystemExit("Expected exactly one versioned NoteIt APK download link in README.md")
+          readme.write_text(updated)
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md "releases/NoteIt-${VERSION}.apk"
+          if git diff --cached --quiet; then
+            echo "Release folder and README are already up to date."
+            exit 0
+          fi
+          git commit -m "Update NoteIt release ${VERSION} and README download link [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main
