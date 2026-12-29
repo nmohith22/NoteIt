@@ -14,8 +14,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +46,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.FormatIndentDecrease
+import androidx.compose.material.icons.automirrored.outlined.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Subject
@@ -105,6 +109,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -115,7 +120,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -155,6 +162,7 @@ fun NoteEditorScreen(
     onRestore: (Note) -> Unit,
     onDeleteForever: (Note) -> Unit,
     onCreateLabel: (String) -> Unit,
+    onDeleteLabel: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val palette = LocalNoteItPalette.current
@@ -306,9 +314,20 @@ fun NoteEditorScreen(
         }
     }
 
-    fun addChecklistItem(afterItemId: Long? = null, initialText: String = "", checked: Boolean = false): Long {
+    fun addChecklistItem(
+        afterItemId: Long? = null,
+        initialText: String = "",
+        checked: Boolean = false,
+        indentLevel: Int = 0,
+    ): Long {
         val id = nextId++
-        val newItem = NoteItem(id = id, noteId = draft.id, text = initialText, isChecked = checked)
+        val newItem = NoteItem(
+            id = id,
+            noteId = draft.id,
+            text = initialText,
+            isChecked = checked,
+            indentLevel = indentLevel.coerceIn(0, NoteItem.MAX_INDENT_LEVEL),
+        )
         val mutable = draft.items.toMutableList()
         if (afterItemId != null) {
             val pos = mutable.indexOfFirst { it.id == afterItemId }
@@ -319,6 +338,17 @@ fun NoteEditorScreen(
         val reindexed = mutable.mapIndexed { idx, it -> it.copy(position = idx) }
         commit(draft.copy(isChecklist = true, items = reindexed))
         return id
+    }
+
+    fun changeIndent(itemId: Long, delta: Int) {
+        val nextItems = draft.items.map {
+            if (it.id == itemId) {
+                it.copy(indentLevel = (it.indentLevel + delta).coerceIn(0, NoteItem.MAX_INDENT_LEVEL))
+            } else {
+                it
+            }
+        }
+        commit(draft.copy(items = nextItems))
     }
 
     fun insertManyAfter(itemId: Long, lines: List<String>) {
@@ -718,6 +748,8 @@ fun NoteEditorScreen(
                         isFocused = focusedItemId == item.id,
                         canMoveUp = idx > 0,
                         canMoveDown = idx < activeItems.lastIndex,
+                        canOutdent = item.indentLevel > 0,
+                        canIndent = item.indentLevel < NoteItem.MAX_INDENT_LEVEL,
                         focusRequester = focusRequesters.getOrPut(item.id) { FocusRequester() },
                         onFocusChanged = { focused -> if (focused) focusedItemId = item.id },
                         modifier = Modifier.animateItem(
@@ -739,7 +771,7 @@ fun NoteEditorScreen(
                             commit(draft.copy(items = nextItems))
                         },
                         onEnterPressed = {
-                            val newId = addChecklistItem(afterItemId = item.id)
+                            val newId = addChecklistItem(afterItemId = item.id, indentLevel = item.indentLevel)
                             pendingFocusItemId = newId
                         },
                         onDeleteEmptyBackspace = {
@@ -760,6 +792,8 @@ fun NoteEditorScreen(
                         },
                         onMoveUp = { moveActiveItem(item.id, -1) },
                         onMoveDown = { moveActiveItem(item.id, +1) },
+                        onOutdent = { changeIndent(item.id, -1) },
+                        onIndent = { changeIndent(item.id, +1) },
                     )
                 }
 
@@ -840,6 +874,8 @@ fun NoteEditorScreen(
                                 isFocused = focusedItemId == item.id,
                                 canMoveUp = false,
                                 canMoveDown = false,
+                                canOutdent = false,
+                                canIndent = false,
                                 focusRequester = focusRequesters.getOrPut(item.id) { FocusRequester() },
                                 onFocusChanged = { focused -> if (focused) focusedItemId = item.id },
                                 modifier = Modifier.animateItem(
@@ -870,6 +906,8 @@ fun NoteEditorScreen(
                                 },
                                 onMoveUp = {},
                                 onMoveDown = {},
+                                onOutdent = {},
+                                onIndent = {},
                             )
                         }
                     }
@@ -973,6 +1011,10 @@ fun NoteEditorScreen(
             onCreateAndAssign = { name ->
                 onCreateLabel(name)
                 if (name !in draft.labels) commit(draft.copy(labels = draft.labels + name))
+            },
+            onDeleteLabel = { label ->
+                if (label in draft.labels) commit(draft.copy(labels = draft.labels - label), recordUndo = false)
+                onDeleteLabel(label)
             },
             onDismiss = { showLabelSheet = false },
         )
@@ -1093,6 +1135,8 @@ private fun ChecklistItemRow(
     isFocused: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
+    canOutdent: Boolean,
+    canIndent: Boolean,
     focusRequester: FocusRequester,
     onFocusChanged: (Boolean) -> Unit,
     onTextChange: (String) -> Unit,
@@ -1102,13 +1146,16 @@ private fun ChecklistItemRow(
     onRemove: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
+    onOutdent: () -> Unit,
+    onIndent: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val indentPadding = (item.indentLevel.coerceIn(0, NoteItem.MAX_INDENT_LEVEL) * 24).dp
     Row(
         modifier = modifier
             .fillMaxWidth()
             .background(highlightColor)
-            .padding(start = 6.dp, end = 4.dp, top = 1.dp, bottom = 1.dp),
+            .padding(start = 6.dp + indentPadding, end = 4.dp, top = 1.dp, bottom = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         OrbToggle(
@@ -1163,8 +1210,26 @@ private fun ChecklistItemRow(
             },
         )
         if (isFocused && !item.isChecked) {
+            if (canOutdent) {
+                IconButton(onClick = onOutdent, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.FormatIndentDecrease,
+                        contentDescription = "Outdent item",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (canIndent) {
+                IconButton(onClick = onIndent, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.FormatIndentIncrease,
+                        contentDescription = "Indent item",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
             if (canMoveUp) {
-                IconButton(onClick = onMoveUp, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onMoveUp, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Outlined.ArrowUpward,
                         contentDescription = "Move item up",
@@ -1173,7 +1238,7 @@ private fun ChecklistItemRow(
                 }
             }
             if (canMoveDown) {
-                IconButton(onClick = onMoveDown, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onMoveDown, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Outlined.ArrowDownward,
                         contentDescription = "Move item down",
@@ -1262,16 +1327,19 @@ private fun InNoteFindBar(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun LabelPickerSheet(
     allLabels: List<String>,
     selectedLabels: List<String>,
     onToggleLabel: (String) -> Unit,
     onCreateAndAssign: (String) -> Unit,
+    onDeleteLabel: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var newLabelText by remember { mutableStateOf("") }
+    var pendingDelete by remember { mutableStateOf<String?>(null) }
+    val haptics = LocalHapticFeedback.current
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -1280,6 +1348,13 @@ private fun LabelPickerSheet(
                 .navigationBarsPadding(),
         ) {
             Text("Labels", style = MaterialTheme.typography.titleMedium)
+            if (allLabels.isNotEmpty()) {
+                Text(
+                    "Long-press a label to delete it",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -1308,7 +1383,14 @@ private fun LabelPickerSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onToggleLabel(label) }
+                        .clip(RoundedCornerShape(10.dp))
+                        .combinedClickable(
+                            onClick = { onToggleLabel(label) },
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                pendingDelete = label
+                            },
+                        )
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1322,5 +1404,25 @@ private fun LabelPickerSheet(
             }
             Spacer(Modifier.height(16.dp))
         }
+    }
+    pendingDelete?.let { label ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete label \"$label\"?") },
+            text = { Text("This removes the label from all notes. Your notes will not be deleted.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        onDeleteLabel(label)
+                    },
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            },
+        )
     }
 }

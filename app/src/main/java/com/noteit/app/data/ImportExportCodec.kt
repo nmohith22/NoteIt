@@ -60,6 +60,7 @@ object ImportExportCodec {
                 itemObj.put("text", item.text)
                 itemObj.put("isChecked", item.isChecked)
                 itemObj.put("position", idx)
+                itemObj.put("indentLevel", item.indentLevel.coerceIn(0, NoteItem.MAX_INDENT_LEVEL))
                 itemsArray.put(itemObj)
             }
             obj.put("items", itemsArray)
@@ -112,6 +113,7 @@ object ImportExportCodec {
                             text = itemObj.optString("text", ""),
                             isChecked = itemObj.optBoolean("isChecked", false),
                             position = itemObj.optInt("position", j),
+                            indentLevel = itemObj.optInt("indentLevel", 0).coerceIn(0, NoteItem.MAX_INDENT_LEVEL),
                         ),
                     )
                 }
@@ -237,22 +239,127 @@ object ImportExportCodec {
 
     fun parseDocText(fileName: String, content: String): Note {
         val clean = content.removePrefix("\uFEFF").replace("\r\n", "\n").replace("\r", "\n").trim()
-        val title = baseTitle(fileName)
-        val lines = clean.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val checklistRegex = Regex("^(?:[-*•]\\s+\\[\\s?[xX]?\\s?]|[☐☑✓✔])\\s*(.+)$")
-        val checkedPrefix = Regex("^(?:[-*•]\\s+\\[[xX]]|[☑✓✔])")
-        val checklistMatches = lines.mapNotNull { line -> checklistRegex.find(line)?.let { line to it.groupValues[1].trim() } }
-
         val now = System.currentTimeMillis()
-        if (lines.isNotEmpty() && checklistMatches.size * 2 >= lines.size) {
-            val items = checklistMatches.mapIndexed { idx, (raw, text) ->
-                NoteItem(
-                    id = 0L,
-                    noteId = 0L,
-                    text = text,
-                    isChecked = checkedPrefix.containsMatchIn(raw),
-                    position = idx,
-                )
+        if (clean.isEmpty()) {
+            return Note(id = 0L, title = baseTitle(fileName), body = "", isChecklist = false, createdAt = now, updatedAt = now)
+        }
+
+        val checklistRegex = Regex("^(\\s*)(?:[-*•]\\s+\\[\\s?[xX]?\\s?]|[☐☑✓✔])\\s*(.+)$")
+        val checkedPrefix = Regex("^\\s*(?:[-*•]\\s+\\[[xX]]|[☑✓✔])")
+        val mdStrikeRegex = Regex("^(\\s*)(?:[-*•]\\s+)?~~(.+?)~~\\s*$")
+        val separatorRegex = Regex("^\\s*(?:[-*_]{3,}|─{3,})\\s*$")
+
+        val allRawLines = clean.lines()
+        val nonEmptyLines = allRawLines.filter { it.isNotBlank() && !separatorRegex.matches(it) }
+
+        val hasExplicitChecklist = nonEmptyLines.count { line ->
+            checklistRegex.containsMatchIn(line) || mdStrikeRegex.containsMatchIn(line) || line.contains('\u0336')
+        }
+        if (nonEmptyLines.isNotEmpty() && hasExplicitChecklist * 2 >= nonEmptyLines.size) {
+            val items = mutableListOf<NoteItem>()
+            var belowSeparator = false
+            for (line in allRawLines) {
+                if (separatorRegex.matches(line)) {
+                    belowSeparator = true
+                    continue
+                }
+                if (line.isBlank()) continue
+                val level = computeIndent(line)
+                val checkMatch = checklistRegex.find(line)
+                val mdMatch = mdStrikeRegex.find(line)
+                when {
+                    checkMatch != null -> {
+                        val cleaned = stripStrikethrough(checkMatch.groupValues[2].trim())
+                        if (cleaned.isNotEmpty()) {
+                            items.add(
+                                NoteItem(
+                                    id = 0L,
+                                    noteId = 0L,
+                                    text = cleaned,
+                                    isChecked = belowSeparator || checkedPrefix.containsMatchIn(line) || isStruckThrough(checkMatch.groupValues[2]),
+                                    position = items.size,
+                                    indentLevel = level,
+                                ),
+                            )
+                        }
+                    }
+                    mdMatch != null -> {
+                        val cleaned = stripStrikethrough(mdMatch.groupValues[2].trim())
+                        if (cleaned.isNotEmpty()) {
+                            items.add(
+                                NoteItem(
+                                    id = 0L,
+                                    noteId = 0L,
+                                    text = cleaned,
+                                    isChecked = true,
+                                    position = items.size,
+                                    indentLevel = level,
+                                ),
+                            )
+                        }
+                    }
+                    else -> {
+                        val struck = isStruckThrough(line)
+                        val cleaned = stripStrikethrough(line.trim())
+                        if (cleaned.isNotEmpty()) {
+                            items.add(
+                                NoteItem(
+                                    id = 0L,
+                                    noteId = 0L,
+                                    text = cleaned,
+                                    isChecked = belowSeparator || struck,
+                                    position = items.size,
+                                    indentLevel = level,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            return Note(
+                id = 0L,
+                title = baseTitle(fileName),
+                isChecklist = true,
+                items = items,
+                createdAt = now,
+                updatedAt = now,
+            )
+        }
+
+        val blocks = splitIntoBlocks(allRawLines, separatorRegex)
+        val hasTitleBlock = blocks.size >= 2 &&
+            blocks[0].lines.size == 1 &&
+            blocks[0].lines[0].trim().length in 1..80
+        val title = if (hasTitleBlock) blocks[0].lines[0].trim() else baseTitle(fileName)
+        val bodyBlocks = if (hasTitleBlock) blocks.drop(1) else blocks
+        val totalListLines = bodyBlocks.sumOf { it.lines.size }
+        val looksLikeSplitChecklist = (bodyBlocks.size >= 2 && totalListLines >= 4 &&
+            bodyBlocks.all { block -> block.lines.all { it.trim().length <= 140 } }) ||
+            bodyBlocks.any { it.afterSeparator }
+
+        if (looksLikeSplitChecklist) {
+            val items = mutableListOf<NoteItem>()
+            bodyBlocks.forEachIndexed { blockIdx, block ->
+                val isCheckedBlock = block.afterSeparator || (bodyBlocks.size == 2 && blockIdx == 1)
+                block.lines.forEach { rawLine ->
+                    val level = computeIndent(rawLine)
+                    val struck = isStruckThrough(rawLine)
+                    val cleaned = stripStrikethrough(
+                        rawLine.replace(Regex("^\\s*(?:[-*•]|\\[\\s?[xX]?\\s?]|[☐☑✓✔])\\s*"), "").trim(),
+                    )
+                    if (cleaned.isNotEmpty()) {
+                        items.add(
+                            NoteItem(
+                                id = 0L,
+                                noteId = 0L,
+                                text = cleaned,
+                                isChecked = isCheckedBlock || struck,
+                                position = items.size,
+                                indentLevel = level,
+                            ),
+                        )
+                    }
+                }
             }
             return Note(
                 id = 0L,
@@ -263,15 +370,64 @@ object ImportExportCodec {
                 updatedAt = now,
             )
         }
+
         return Note(
             id = 0L,
-            title = title,
+            title = baseTitle(fileName),
             body = clean,
             isChecklist = false,
             createdAt = now,
             updatedAt = now,
         )
     }
+
+    private data class TextBlock(val lines: List<String>, val afterSeparator: Boolean)
+
+    private fun splitIntoBlocks(rawLines: List<String>, separatorRegex: Regex): List<TextBlock> {
+        val blocks = mutableListOf<TextBlock>()
+        var current = mutableListOf<String>()
+        var seenSeparator = false
+        var currentAfterSep = false
+        for (line in rawLines) {
+            if (separatorRegex.matches(line)) {
+                if (current.isNotEmpty()) {
+                    blocks.add(TextBlock(current, currentAfterSep))
+                    current = mutableListOf()
+                }
+                seenSeparator = true
+                currentAfterSep = true
+                continue
+            }
+            if (line.isBlank()) {
+                if (current.isNotEmpty()) {
+                    blocks.add(TextBlock(current, currentAfterSep))
+                    current = mutableListOf()
+                    currentAfterSep = seenSeparator
+                }
+                continue
+            }
+            current.add(line)
+        }
+        if (current.isNotEmpty()) {
+            blocks.add(TextBlock(current, currentAfterSep))
+        }
+        return blocks
+    }
+
+    private fun computeIndent(line: String): Int {
+        val leading = line.takeWhile { it == ' ' || it == '\t' }
+        return (leading.replace("\t", "  ").length / 2).coerceIn(0, NoteItem.MAX_INDENT_LEVEL)
+    }
+
+    private fun isStruckThrough(text: String): Boolean {
+        val trimmed = text.trim()
+        return trimmed.contains('\u0336') || (trimmed.startsWith("~~") && trimmed.endsWith("~~") && trimmed.length > 4)
+    }
+
+    private fun stripStrikethrough(text: String): String =
+        text.replace("\u0336", "")
+            .replace(Regex("^~~(.*)~~$"), "$1")
+            .trim()
 
     fun parseDocHtml(fileName: String, html: String): Note {
         val titleMatch = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(html)
@@ -280,16 +436,75 @@ object ImportExportCodec {
         val withoutNoise = html
             .replace(Regex("<head[^>]*>.*?</head>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
             .replace(Regex("<(script|style)[^>]*>.*?</\\1>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+            .replace(Regex("<hr[^>]*>", RegexOption.IGNORE_CASE), "\n---\n")
+
+        val struckTagRegex = Regex(
+            "<(s|del|strike)[^>]*>(.*?)</\\1>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        val styledStrikeRegex = Regex(
+            "<(span|p|li|div)[^>]*style=\"[^\"]*line-through[^\"]*\"[^>]*>(.*?)</\\1>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        val hasStrikeMarkup = struckTagRegex.containsMatchIn(withoutNoise) || styledStrikeRegex.containsMatchIn(withoutNoise)
+
+        val marked = if (hasStrikeMarkup) {
+            val step1 = struckTagRegex.replace(withoutNoise) { m -> "~~${m.groupValues[2]}~~" }
+            styledStrikeRegex.replace(step1) { m -> "~~${m.groupValues[2]}~~" }
+        } else {
+            withoutNoise
+        }
+
+        val plain = marked
             .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("</(p|div|li|h[1-6]|tr)>", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("<li[^>]*>", RegexOption.IGNORE_CASE), "• ")
             .replace(Regex("<[^>]+>"), "")
-        val decoded = decodeHtmlEntities(withoutNoise)
+        val decoded = decodeHtmlEntities(plain)
             .lines()
             .map { it.trimEnd() }
             .joinToString("\n")
             .replace(Regex("\n{3,}"), "\n\n")
             .trim()
+
+        if (hasStrikeMarkup) {
+            val items = mutableListOf<NoteItem>()
+            var belowSep = false
+            decoded.lines().forEach { line ->
+                if (line.trim() == "---") {
+                    belowSep = true
+                    return@forEach
+                }
+                if (line.isBlank()) return@forEach
+                val struck = line.contains("~~")
+                val cleaned = line.replace("~~", "")
+                    .replace(Regex("^\\s*•\\s*"), "")
+                    .trim()
+                if (cleaned.isNotEmpty() && cleaned != title) {
+                    items.add(
+                        NoteItem(
+                            id = 0L,
+                            noteId = 0L,
+                            text = cleaned,
+                            isChecked = belowSep || struck,
+                            position = items.size,
+                            indentLevel = computeIndent(line),
+                        ),
+                    )
+                }
+            }
+            if (items.isNotEmpty()) {
+                return Note(
+                    id = 0L,
+                    title = title,
+                    isChecklist = true,
+                    items = items,
+                    createdAt = System.currentTimeMillis(),
+                    updatedAt = System.currentTimeMillis(),
+                )
+            }
+        }
+
         val now = System.currentTimeMillis()
         return Note(
             id = 0L,

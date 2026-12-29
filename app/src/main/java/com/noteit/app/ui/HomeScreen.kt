@@ -1,8 +1,10 @@
 package com.noteit.app.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +71,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -99,6 +103,7 @@ fun HomeScreen(
     onOpenDrawer: () -> Unit,
     onSelectSection: (NoteSection) -> Unit,
     onSelectLabel: (String?) -> Unit,
+    onDeleteLabelRequest: (String) -> Unit,
     onOpenSearch: () -> Unit,
     onToggleView: () -> Unit,
     onCreateNote: () -> Unit,
@@ -181,6 +186,7 @@ fun HomeScreen(
                             isGridView = isGridView,
                             onSelectSection = onSelectSection,
                             onSelectLabel = onSelectLabel,
+                            onDeleteLabelRequest = onDeleteLabelRequest,
                             onToggleView = onToggleView,
                         )
                     }
@@ -370,6 +376,7 @@ private fun AbstractMasthead(
     isGridView: Boolean,
     onSelectSection: (NoteSection) -> Unit,
     onSelectLabel: (String?) -> Unit,
+    onDeleteLabelRequest: (String) -> Unit,
     onToggleView: () -> Unit,
 ) {
     Column(
@@ -449,6 +456,7 @@ private fun AbstractMasthead(
                     label = label,
                     selected = activeLabel == label,
                     onClick = { onSelectLabel(label) },
+                    onLongClick = { onDeleteLabelRequest(label) },
                 )
             }
             RailPill(
@@ -471,13 +479,16 @@ private fun AbstractMasthead(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RailPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val haptics = LocalHapticFeedback.current
     Surface(
         shape = CircleShape,
         color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surfaceContainerLow,
@@ -486,7 +497,17 @@ private fun RailPill(
             .height(36.dp)
             .bouncyPress(interaction, pressedScale = 0.90f)
             .clip(CircleShape)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick?.let { action ->
+                    {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        action()
+                    }
+                },
+            ),
     ) {
         Box(
             contentAlignment = Alignment.Center,

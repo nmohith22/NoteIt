@@ -18,7 +18,10 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -61,6 +65,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -75,8 +80,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -132,6 +139,7 @@ fun NoteItApp(repository: NoteRepository) {
     var activeLabel by rememberSaveable { mutableStateOf<String?>(null) }
     var isGridView by rememberSaveable { mutableStateOf(true) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var pendingDeleteLabel by remember { mutableStateOf<String?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchFilterName by rememberSaveable { mutableStateOf(SearchFilter.ALL.name) }
     val searchFilter = SearchFilter.valueOf(searchFilterName)
@@ -319,6 +327,27 @@ fun NoteItApp(repository: NoteRepository) {
         }
     }
 
+    fun deleteLabelEverywhere(label: String, announceUndo: Boolean = true) {
+        val affectedIds = notes.filter { label in it.labels }.map { it.id }
+        labels = labels.filter { it != label }
+        notes = notes.map { note ->
+            if (label in note.labels) note.copy(labels = note.labels.filter { it != label }) else note
+        }
+        if (activeLabel == label) activeLabel = null
+        scope.launch {
+            repository.deleteLabel(label)
+        }
+        if (announceUndo) {
+            showUndoSnackbar("Deleted label \"$label\"") {
+                scope.launch {
+                    repository.restoreLabel(label, affectedIds)
+                    labels = repository.loadAllLabelsAsync()
+                    notes = repository.loadAllNotesAsync()
+                }
+            }
+        }
+    }
+
     val visibleNotes = remember(notes, section, activeLabel) {
         notes.filter { note ->
             when {
@@ -416,11 +445,20 @@ fun NoteItApp(repository: NoteRepository) {
                                     theme = source.theme,
                                     isPinned = false,
                                     labels = source.labels,
-                                    initialItems = source.items.map { it.text to it.isChecked },
+                                    initialItems = emptyList(),
                                 )
-                                notes = listOf(copy) + notes
+                                val copiedNote = if (source.items.isNotEmpty()) {
+                                    var next = repository.nextItemId()
+                                    val itemsCopy = source.items.sortedBy { it.position }.mapIndexed { idx, item ->
+                                        item.copy(id = next++, noteId = copy.id, position = idx)
+                                    }
+                                    copy.copy(items = itemsCopy).also { repository.saveNote(it) }
+                                } else {
+                                    copy
+                                }
+                                notes = listOf(copiedNote) + notes
                                 nextItemId = repository.nextItemId()
-                                navigateTo(AppScreen.Editor(noteId = copy.id))
+                                navigateTo(AppScreen.Editor(noteId = copiedNote.id))
                             }
                         },
                         onArchive = { target ->
@@ -458,6 +496,9 @@ fun NoteItApp(repository: NoteRepository) {
                                 repository.createLabel(newLabel)
                                 labels = repository.loadAllLabelsAsync()
                             }
+                        },
+                        onDeleteLabel = { label ->
+                            deleteLabelEverywhere(label, announceUndo = false)
                         },
                     )
                 }
@@ -530,6 +571,9 @@ fun NoteItApp(repository: NoteRepository) {
                             selectedIds = emptySet()
                             scope.launch { drawerState.close() }
                         },
+                        onDeleteLabelRequest = { label ->
+                            pendingDeleteLabel = label
+                        },
                         onSelectThemeMode = { mode ->
                             themeModeKey = mode.key
                             prefs.edit().putString("theme_mode", mode.key).apply()
@@ -585,6 +629,9 @@ fun NoteItApp(repository: NoteRepository) {
                             activeLabel = label
                             if (label != null) setSection(NoteSection.NOTES)
                             selectedIds = emptySet()
+                        },
+                        onDeleteLabelRequest = { label ->
+                            pendingDeleteLabel = label
                         },
                         onOpenSearch = {
                             navigateTo(AppScreen.Search, from = AppScreen.Home)
@@ -677,11 +724,32 @@ fun NoteItApp(repository: NoteRepository) {
                 }
             }
         }
+        pendingDeleteLabel?.let { label ->
+            AlertDialog(
+                onDismissRequest = { pendingDeleteLabel = null },
+                title = { Text("Delete label \"$label\"?") },
+                text = { Text("This removes the label from all notes. Your notes will not be deleted.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pendingDeleteLabel = null
+                            scope.launch { drawerState.close() }
+                            deleteLabelEverywhere(label, announceUndo = true)
+                        },
+                    ) {
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteLabel = null }) { Text("Cancel") }
+                },
+            )
+        }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun DrawerBody(
     section: NoteSection,
@@ -693,6 +761,7 @@ private fun DrawerBody(
     checkboxStyle: CheckboxStyle,
     onSelectSection: (NoteSection) -> Unit,
     onSelectLabel: (String) -> Unit,
+    onDeleteLabelRequest: (String) -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onSelectAppPalette: (AppPalette) -> Unit,
     onToggleDynamic: () -> Unit,
@@ -727,6 +796,7 @@ private fun DrawerBody(
             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
         )
         if (labels.isNotEmpty()) {
+            val haptics = LocalHapticFeedback.current
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp))
             Text(
                 text = "Labels",
@@ -735,13 +805,39 @@ private fun DrawerBody(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
             labels.forEach { label ->
-                NavigationDrawerItem(
-                    label = { Text(label) },
-                    icon = { Icon(Icons.AutoMirrored.Outlined.Label, contentDescription = null) },
-                    selected = activeLabel == label,
-                    onClick = { onSelectLabel(label) },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-                )
+                val isSelected = activeLabel == label
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(NavigationDrawerItemDefaults.ItemPadding)
+                        .height(52.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                        )
+                        .combinedClickable(
+                            onClick = { onSelectLabel(label) },
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDeleteLabelRequest(label)
+                            },
+                        )
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.Label,
+                        contentDescription = null,
+                        tint = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp))

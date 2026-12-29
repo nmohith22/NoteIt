@@ -101,7 +101,12 @@ data class NoteItem(
     val text: String,
     val isChecked: Boolean = false,
     val position: Int = 0,
-)
+    val indentLevel: Int = 0,
+) {
+    companion object {
+        const val MAX_INDENT_LEVEL = 3
+    }
+}
 
 @Immutable
 data class Note(
@@ -134,10 +139,10 @@ data class Note(
         if (isChecklist) {
             val active = activeItems.filter { it.text.isNotBlank() }
             val checked = checkedItems.filter { it.text.isNotBlank() }
-            active.forEach { appendLine("☐ ${it.text}") }
+            active.forEach { appendLine("${"  ".repeat(it.indentLevel.coerceIn(0, NoteItem.MAX_INDENT_LEVEL))}☐ ${it.text}") }
             if (checked.isNotEmpty()) {
                 if (active.isNotEmpty()) appendLine()
-                checked.forEach { appendLine("☑ ${it.text}") }
+                checked.forEach { appendLine("${"  ".repeat(it.indentLevel.coerceIn(0, NoteItem.MAX_INDENT_LEVEL))}☑ ${it.text}") }
             }
         } else {
             append(body)

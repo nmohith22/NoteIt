@@ -201,7 +201,9 @@ fun NoteCard(
                     active.take(previewLimit).forEach { item ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(vertical = 2.5.dp),
+                            modifier = Modifier
+                                .padding(vertical = 2.5.dp)
+                                .padding(start = (item.indentLevel.coerceIn(0, com.noteit.app.data.NoteItem.MAX_INDENT_LEVEL) * 12).dp),
                         ) {
                             CheckboxGlyph(
                                 style = checkboxStyle,

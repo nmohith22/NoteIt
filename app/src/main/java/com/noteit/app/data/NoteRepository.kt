@@ -43,6 +43,7 @@ class NoteRepository(context: Context) :
                 text TEXT NOT NULL DEFAULT '',
                 is_checked INTEGER NOT NULL DEFAULT 0,
                 position INTEGER NOT NULL DEFAULT 0,
+                indent_level INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY(note_id) REFERENCES notes(id) ON DELETE CASCADE
             )
             """.trimIndent(),
@@ -71,6 +72,9 @@ class NoteRepository(context: Context) :
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE notes ADD COLUMN theme TEXT NOT NULL DEFAULT 'none'")
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE note_items ADD COLUMN indent_level INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -104,7 +108,7 @@ class NoteRepository(context: Context) :
         val db = readableDatabase
         val itemsByNote = HashMap<Long, MutableList<NoteItem>>()
         db.rawQuery(
-            "SELECT id, note_id, text, is_checked, position FROM note_items ORDER BY note_id, position, id",
+            "SELECT id, note_id, text, is_checked, position, indent_level FROM note_items ORDER BY note_id, position, id",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -116,6 +120,7 @@ class NoteRepository(context: Context) :
                         text = c.getString(2),
                         isChecked = c.getInt(3) == 1,
                         position = c.getInt(4),
+                        indentLevel = c.getInt(5).coerceIn(0, NoteItem.MAX_INDENT_LEVEL),
                     ),
                 )
             }
@@ -280,7 +285,7 @@ class NoteRepository(context: Context) :
 
             db.delete("note_items", "note_id = ?", arrayOf(note.id.toString()))
             val stmt = db.compileStatement(
-                "INSERT INTO note_items(id, note_id, text, is_checked, position) VALUES(?, ?, ?, ?, ?)",
+                "INSERT INTO note_items(id, note_id, text, is_checked, position, indent_level) VALUES(?, ?, ?, ?, ?, ?)",
             )
             try {
                 note.items.forEachIndexed { idx, item ->
@@ -293,6 +298,7 @@ class NoteRepository(context: Context) :
                     stmt.bindString(3, item.text)
                     stmt.bindLong(4, if (item.isChecked) 1L else 0L)
                     stmt.bindLong(5, idx.toLong())
+                    stmt.bindLong(6, item.indentLevel.coerceIn(0, NoteItem.MAX_INDENT_LEVEL).toLong())
                     stmt.executeInsert()
                     stmt.clearBindings()
                 }
@@ -356,7 +362,44 @@ class NoteRepository(context: Context) :
     }
 
     suspend fun deleteLabel(name: String) = withContext(Dispatchers.IO) {
-        writableDatabase.delete("labels", "name = ?", arrayOf(name))
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("note_labels", "label_name = ?", arrayOf(name))
+            db.delete("labels", "name = ?", arrayOf(name))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    suspend fun restoreLabel(name: String, noteIds: List<Long>) = withContext(Dispatchers.IO) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return@withContext
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertWithOnConflict(
+                "labels",
+                null,
+                ContentValues().apply { put("name", clean) },
+                SQLiteDatabase.CONFLICT_IGNORE,
+            )
+            noteIds.forEach { noteId ->
+                db.insertWithOnConflict(
+                    "note_labels",
+                    null,
+                    ContentValues().apply {
+                        put("note_id", noteId)
+                        put("label_name", clean)
+                    },
+                    SQLiteDatabase.CONFLICT_IGNORE,
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     suspend fun importBatch(batch: ImportBatch): Int = withContext(Dispatchers.IO) {
@@ -407,6 +450,7 @@ class NoteRepository(context: Context) :
                             put("text", item.text)
                             put("is_checked", if (item.isChecked) 1 else 0)
                             put("position", idx)
+                            put("indent_level", item.indentLevel.coerceIn(0, NoteItem.MAX_INDENT_LEVEL))
                         },
                     )
                 }
@@ -641,7 +685,7 @@ class NoteRepository(context: Context) :
     companion object {
         private const val TAG = "NoteRepository"
         private const val DB_NAME = "noteit.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val BODY_CHUNK_SIZE = 400_000
     }
 }

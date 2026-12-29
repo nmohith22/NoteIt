@@ -13,7 +13,14 @@ class ImportExportTest {
     @Test
     fun backupRoundTripPreservesUnlimitedChecklistAndMetadata() {
         val items = (0 until 500).map { i ->
-            NoteItem(id = i.toLong(), noteId = 1L, text = "Item $i", isChecked = i % 2 == 0, position = i)
+            NoteItem(
+                id = i.toLong(),
+                noteId = 1L,
+                text = "Item $i",
+                isChecked = i % 2 == 0,
+                position = i,
+                indentLevel = i % 4,
+            )
         }
         val source = listOf(
             Note(
@@ -42,6 +49,11 @@ class ImportExportTest {
         assertTrue(restored.notes[0].isPinned)
         assertTrue(restored.notes[0].items[0].isChecked)
         assertEquals("Item 499", restored.notes[0].items[499].text)
+        assertEquals(0, restored.notes[0].items[0].indentLevel)
+        assertEquals(1, restored.notes[0].items[1].indentLevel)
+        assertEquals(2, restored.notes[0].items[2].indentLevel)
+        assertEquals(3, restored.notes[0].items[3].indentLevel)
+        assertTrue(restored.notes[0].asShareText().contains("      ☐ Item 3"))
     }
 
     @Test
@@ -87,13 +99,16 @@ class ImportExportTest {
     fun importsGoogleDocsMarkdownChecklistHtmlAndDocx() {
         val mdBatch = ImportExportCodec.importFromBytes(
             "Packing_List.md",
-            "- [ ] Jacket\n- [x] Passport\n- [ ] Headlamp".toByteArray(StandardCharsets.UTF_8),
+            "- [ ] Jacket\n  - [x] Passport\n    - [ ] Headlamp".toByteArray(StandardCharsets.UTF_8),
         )
         assertEquals(ImportSource.DOCS, mdBatch.source)
         assertTrue(mdBatch.notes[0].isChecklist)
         assertEquals("Packing List", mdBatch.notes[0].title)
         assertEquals(3, mdBatch.notes[0].items.size)
         assertTrue(mdBatch.notes[0].items[1].isChecked)
+        assertEquals(0, mdBatch.notes[0].items[0].indentLevel)
+        assertEquals(1, mdBatch.notes[0].items[1].indentLevel)
+        assertEquals(2, mdBatch.notes[0].items[2].indentLevel)
 
         val htmlBatch = ImportExportCodec.importFromBytes(
             "doc.html",
@@ -117,5 +132,43 @@ class ImportExportTest {
         assertEquals(ImportSource.DOCS, docxBatch.source)
         assertEquals("Meeting Notes", docxBatch.notes[0].title)
         assertEquals("Hello Docs\nLine 2", docxBatch.notes[0].body)
+    }
+
+    @Test
+    fun importsPlainTextListSplitIntoActiveAndCheckedByBlankLineOrStrike() {
+        val sample = """
+            Games
+
+            C2135
+            MHWilds Ascendance
+            Xenoblade Genesis
+
+            Bravely Default
+            Black Myth Wukong
+        """.trimIndent()
+        val batch = ImportExportCodec.importFromBytes("games.txt", sample.toByteArray(StandardCharsets.UTF_8))
+        val note = batch.notes[0]
+        assertTrue(note.isChecklist)
+        assertEquals("Games", note.title)
+        assertEquals(3, note.activeItems.size)
+        assertEquals(2, note.checkedItems.size)
+        assertEquals("C2135", note.activeItems[0].text)
+        assertEquals("Bravely Default", note.checkedItems[0].text)
+        assertEquals("Black Myth Wukong", note.checkedItems[1].text)
+
+        val htmlStrike = """
+            <html><head><title>Games</title></head><body>
+            <p>C2135</p><p>MHWilds Ascendance</p><hr/>
+            <p><s>Bravely Default</s></p>
+            <p><span style="text-decoration:line-through">Black Myth Wukong</span></p>
+            </body></html>
+        """.trimIndent()
+        val htmlBatch = ImportExportCodec.importFromBytes("games.html", htmlStrike.toByteArray(StandardCharsets.UTF_8))
+        val htmlNote = htmlBatch.notes[0]
+        assertTrue(htmlNote.isChecklist)
+        assertEquals(2, htmlNote.activeItems.size)
+        assertEquals(2, htmlNote.checkedItems.size)
+        assertEquals("Bravely Default", htmlNote.checkedItems[0].text)
+        assertEquals("Black Myth Wukong", htmlNote.checkedItems[1].text)
     }
 }
